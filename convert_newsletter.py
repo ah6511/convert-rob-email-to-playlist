@@ -33,7 +33,7 @@ import trafilatura
 from bs4 import BeautifulSoup, Tag
 
 CHICAGO_TZ = ZoneInfo("America/Chicago")
-DEFAULT_OUTPUT_DIR = Path("/Users/ahuang/code/convert-rob-email-to-playlist")
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent
 DEFAULT_ICLOUD_DIR = (
     Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists"
 )

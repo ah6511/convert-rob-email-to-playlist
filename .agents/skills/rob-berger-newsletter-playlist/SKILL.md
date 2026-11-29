@@ -44,18 +44,20 @@ listening-ready audio playlists:
 
 ## Quick Start
 
+Run from the project root directory (`../../..` relative to this skill):
+
 ```bash
 # Run for today's Sunday newsletter (America/Chicago)
-uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py
+uv run convert_newsletter.py
 
 # Dry run: inspect parsed sections, filenames, and resolved URLs without TTS
-uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --dry-run
+uv run convert_newsletter.py --dry-run
 
 # Run for a specific past Sunday
-uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --date 2026-10-18
+uv run convert_newsletter.py --date 2026-10-18
 
 # Rebuild .m3u / .m4a and re-sync to iCloud Drive using existing MP3s
-uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --skip-existing
+uv run convert_newsletter.py --skip-existing
 ```
 
 ## CLI Options
@@ -63,7 +65,7 @@ uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
 | `--date` | Today (`America/Chicago`) | Target newsletter date (`YYYY-MM-DD`) |
-| `--output-dir` | `/Users/ahuang/code/convert-rob-email-to-playlist` | Local base folder for `YYYY-MM-DD/` output |
+| `--output-dir` | Project root (script directory) | Local base folder for `YYYY-MM-DD/` output |
 | `--icloud-dir` | `~/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists` | iCloud Drive sync target (`""` to disable) |
 | `--voice` | `en-US-EmmaMultilingualNeural` | `edge-tts` neural voice name |
 | `--sender` | `rob@robberger.com` | Expected newsletter sender address |
@@ -73,7 +75,7 @@ uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --
 
 ## Output Layout & Naming Rules
 
-Each successful Sunday run creates `/Users/ahuang/code/convert-rob-email-to-playlist/YYYY-MM-DD/` and mirrors it to `~/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists/YYYY-MM-DD/`:
+Each successful Sunday run creates `./YYYY-MM-DD/` in the project root (or `<output-dir>/YYYY-MM-DD/`) and mirrors it to `~/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists/YYYY-MM-DD/`:
 
 - **Individual article MP3s**: `<section-name>_<link-name>.mp3`
   - Example under `ICYMI` with link text `Elm Wealth` -> `ICYMI_Elm-Wealth.mp3`
@@ -84,16 +86,21 @@ Each successful Sunday run creates `/Users/ahuang/code/convert-rob-email-to-play
 
 ## Validation Steps
 
-1. Run `--dry-run` to confirm Gmail access and HTML section parsing:
+1. Run `--dry-run` from the project root to confirm Gmail access and HTML section parsing:
+
    ```bash
-   uv run /Users/ahuang/code/convert-rob-email-to-playlist/convert_newsletter.py --dry-run
+   uv run convert_newsletter.py --dry-run
    ```
+
 2. Verify valid AAC `.m4a` output on macOS:
+
    ```bash
-   afinfo /Users/ahuang/code/convert-rob-email-to-playlist/YYYY-MM-DD/3-Things.m4a
-   afinfo /Users/ahuang/code/convert-rob-email-to-playlist/YYYY-MM-DD/ICYMI.m4a
+   afinfo ./YYYY-MM-DD/3-Things.m4a
+   afinfo ./YYYY-MM-DD/ICYMI.m4a
    ```
+
 3. Confirm iCloud Drive sync:
+
    ```bash
    ls -lh "$HOME/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists/YYYY-MM-DD"
    ```
