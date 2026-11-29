@@ -21,14 +21,18 @@ listening-ready audio playlists:
 2. Parses all links in the **`3 Things`** and **`ICYMI`** sections from the
    email HTML and resolves Kit tracking redirects.
 3. Fetches each linked article and extracts the full article text word-for-word.
-4. Synthesizes each article as `<section-name>_<link-name>.mp3` using `edge-tts`
+4. Strips non-article advertisements, sponsorships, newsletter subscribe CTAs,
+   and promotional resource blocks via Gemini (`google-genai`, reading
+   `GEMINI_API_KEY` and `GEMINI_MODEL` from env or `~/.zshrc`, default
+   `gemini-4-hydrogen`) while keeping genuine article paragraphs verbatim.
+5. Synthesizes each article as `<section-name>_<link-name>.mp3` using `edge-tts`
    (default voice: `en-US-EmmaMultilingualNeural`).
-5. Builds two section M3U playlists (`3-Things.m3u`, `ICYMI.m3u`) and two
+6. Builds two section M3U playlists (`3-Things.m3u`, `ICYMI.m3u`) and two
    one-tap playable Apple-native combined audio files (`3-Things.m4a`,
    `ICYMI.m4a`) with ~1.5s pauses between articles.
-6. Syncs the dated `YYYY-MM-DD` folder to iCloud Drive (`Rob-Berger-Playlists`)
+7. Syncs the dated `YYYY-MM-DD` folder to iCloud Drive (`Rob-Berger-Playlists`)
    for iPhone Files access.
-7. Keeps only the 2 most recent `YYYY-MM-DD` folders (current week + last week)
+8. Keeps only the 2 most recent `YYYY-MM-DD` folders (current week + last week)
    and removes all older dated folders from both the local project folder and
    iCloud Drive.
 
@@ -38,7 +42,10 @@ listening-ready audio playlists:
   `gmail` CLI onto `PATH` if `gmail` is not yet registered.
 - **`uv`**: Executes [convert_newsletter.py](../../../convert_newsletter.py)
   using its inline PEP 723 dependencies (`beautifulsoup4`, `edge-tts`,
-  `httpx`, `lxml`, `trafilatura`).
+  `google-genai`, `httpx`, `lxml`, `trafilatura`).
+- **Gemini API key (`GEMINI_API_KEY`)**: Read from environment variables or
+  `~/.zshrc` (along with optional `GEMINI_MODEL`, defaulting to
+  `gemini-4-hydrogen`) for paragraph-level ad/promo stripping.
 - **macOS `afconvert`**: Built-in macOS audio tool used to package each
   section's concatenated MP3 tracks into Apple-native `.m4a`.
 
@@ -52,6 +59,9 @@ uv run convert_newsletter.py
 
 # Dry run: inspect parsed sections, filenames, and resolved URLs without TTS
 uv run convert_newsletter.py --dry-run
+
+# Test ad-stripping: fetch articles and inspect Gemini promo removal without TTS
+uv run convert_newsletter.py --test-clean
 
 # Run for a specific past Sunday
 uv run convert_newsletter.py --date 2026-10-18
@@ -70,6 +80,9 @@ uv run convert_newsletter.py --skip-existing
 | `--voice` | `en-US-EmmaMultilingualNeural` | `edge-tts` neural voice name |
 | `--sender` | `rob@robberger.com` | Expected newsletter sender address |
 | `--keep-weeks` | `2` | Number of newest `YYYY-MM-DD` folders to retain |
+| `--no-llm-clean` | `false` | Disable Gemini ad/promo paragraph stripping |
+| `--gemini-model` | `GEMINI_MODEL` or `gemini-4-hydrogen` | Override the Gemini model used for ad stripping |
+| `--test-clean` | `false` | Fetch, extract, and test Gemini ad-stripping without TTS |
 | `--dry-run` | `false` | Parse email and print items/URLs without fetching or TTS |
 | `--skip-existing` | `false` | Skip fetching/TTS when target `.mp3` already exists (`> 1024` bytes) |
 
@@ -86,10 +99,11 @@ Each successful Sunday run creates `./YYYY-MM-DD/` in the project root (or `<out
 
 ## Validation Steps
 
-1. Run `--dry-run` from the project root to confirm Gmail access and HTML section parsing:
+1. Run `--dry-run` and `--test-clean` from the project root to confirm Gmail access, HTML parsing, and Gemini ad-stripping:
 
    ```bash
    uv run convert_newsletter.py --dry-run
+   uv run convert_newsletter.py --test-clean
    ```
 
 2. Verify valid AAC `.m4a` output on macOS:
