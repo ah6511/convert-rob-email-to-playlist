@@ -4,6 +4,7 @@
 # dependencies = [
 #   "beautifulsoup4",
 #   "edge-tts",
+#   "google-genai",
 #   "httpx",
 #   "lxml",
 #   "trafilatura",
@@ -17,11 +18,12 @@ import argparse
 import asyncio
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -31,6 +33,8 @@ import edge_tts
 import httpx
 import trafilatura
 from bs4 import BeautifulSoup, Tag
+from google import genai
+from google.genai import types
 
 CHICAGO_TZ = ZoneInfo("America/Chicago")
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent
@@ -39,6 +43,7 @@ DEFAULT_ICLOUD_DIR = (
 )
 DEFAULT_VOICE = "en-US-EmmaMultilingualNeural"
 DEFAULT_SENDER = "rob@robberger.com"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -75,6 +80,33 @@ class ConversionResult:
     word_count: int = 0
     size_bytes: int = 0
     error: str = ""
+    removed_ads: list[str] = field(default_factory=list)
+
+
+def load_gemini_config(model_override: str | None = None) -> tuple[str | None, str]:
+    """Load GEMINI_API_KEY and GEMINI_MODEL from env, falling back to ~/.zshrc."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
+    env_model = os.environ.get("GEMINI_MODEL", "").strip() or None
+
+    zshrc = Path.home() / ".zshrc"
+    if (api_key is None or env_model is None) and zshrc.exists():
+        try:
+            for line in zshrc.read_text(encoding="utf-8", errors="replace").splitlines():
+                m = re.match(
+                    r"^\s*(?:export\s+)?(GEMINI_API_KEY|GEMINI_MODEL)\s*=\s*([^#\n]+)",
+                    line,
+                )
+                if not m:
+                    continue
+                key, val = m.group(1), m.group(2).strip().strip("'\"")
+                if key == "GEMINI_API_KEY" and api_key is None and val:
+                    api_key = val
+                elif key == "GEMINI_MODEL" and env_model is None and val:
+                    env_model = val
+        except Exception:
+            pass
+
+    return api_key, (model_override or env_model or DEFAULT_GEMINI_MODEL)
 
 
 def clean_text(text: str) -> str:
@@ -311,11 +343,113 @@ def extract_article_text(html: str, title: str, link_name: str) -> str:
     if len(text) < 150:
         raise RuntimeError(f"Insufficient extracted text ({len(text)} chars)")
 
+    return text
+
+
+def prepend_intro(text: str, title: str, link_name: str) -> str:
+    """Prepend spoken title and source attribution if not already at the start."""
     title_prefix = title.lower()[:30].strip()
     if title_prefix and title_prefix not in text[:200].lower():
-        text = f"{title}. From {link_name}.\n\n{text}"
-
+        return f"{title}. From {link_name}.\n\n{text}"
     return text
+
+
+async def strip_ads_with_gemini(
+    text: str,
+    title: str,
+    link_name: str,
+    client: genai.Client,
+    model: str,
+) -> tuple[str, list[str]]:
+    """Use Gemini to identify and drop non-article ad/promo/CTA paragraphs verbatim."""
+    paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+    if len(paras) <= 2:
+        return text, []
+
+    numbered = "\n".join(f"[{i}] {p}" for i, p in enumerate(paras))
+    prompt = (
+        "You are cleaning extracted web article text before text-to-speech playback.\n"
+        f"Article: {title} ({link_name})\n\n"
+        "Identify ONLY paragraph indices that are clearly non-article advertisements, promotions, or website UI chrome:\n"
+        "1. Newsletter signup / subscribe CTAs (e.g., 'Subscribe to...', 'Enter your email', Substack subscribe prompts)\n"
+        "2. Sponsorships, ads, or partner discount codes (e.g., 'Sponsored by...', affiliate disclosures)\n"
+        "3. Promotional 'Resources', 'Tools I use', 'Related posts / Further reading / More from...', or author book/course pitches\n"
+        "4. Website UI chrome or boilerplate (e.g., 'Share this post', 'Leave a comment', 'Like / Restack', 'Listen to this post', copyright/footer notices)\n\n"
+        "CRITICAL: NEVER drop genuine article body paragraphs, examples, quotes, data, or conclusions. When in doubt, KEEP the paragraph.\n\n"
+        'Return strict JSON only: {"drop_indices": [int, ...], "reasons": {"<idx>": "<short reason>"}}\n\n'
+        f"Paragraphs:\n{numbered}"
+    )
+
+    raw_json = ""
+    last_err: Exception | None = None
+    for attempt in range(2):
+        try:
+            resp = await asyncio.to_thread(
+                client.models.generate_content,
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.0,
+                ),
+            )
+            raw_json = (resp.text or "").strip()
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt == 0:
+                await asyncio.sleep(1.5)
+    else:
+        print(
+            f"WARNING: Gemini ad-cleaning failed for '{link_name}': {last_err}",
+            file=sys.stderr,
+        )
+        return text, []
+
+    try:
+        payload = json.loads(raw_json)
+        raw_indices = payload.get("drop_indices", [])
+        reasons = payload.get("reasons", {}) or {}
+        drop_set = {
+            int(i)
+            for i in raw_indices
+            if isinstance(i, int) or (isinstance(i, str) and i.isdigit())
+        }
+        drop_set = {i for i in drop_set if 0 <= i < len(paras)}
+    except Exception as exc:
+        print(
+            f"WARNING: Invalid Gemini JSON for '{link_name}': {exc}",
+            file=sys.stderr,
+        )
+        return text, []
+
+    if not drop_set:
+        return text, []
+
+    kept = [p for i, p in enumerate(paras) if i not in drop_set]
+    cleaned_text = "\n\n".join(kept).strip()
+    orig_words = len(text.split())
+    kept_words = len(cleaned_text.split())
+
+    if (orig_words > 0 and (orig_words - kept_words) / orig_words >= 0.5) or (
+        len(text) >= 200 and len(cleaned_text) < 100
+    ):
+        print(
+            f"WARNING: Gemini ad-cleaning guardrail triggered for '{link_name}' "
+            f"(would drop {orig_words - kept_words}/{orig_words} words); keeping original.",
+            file=sys.stderr,
+        )
+        return text, []
+
+    removed_log = []
+    for i in sorted(drop_set):
+        reason = str(reasons.get(str(i), "promo/boilerplate"))
+        preview = paras[i][:80].replace("\n", " ")
+        if len(paras[i]) > 80:
+            preview += "..."
+        removed_log.append(f"[{i}] ({reason}): {preview}")
+
+    return cleaned_text, removed_log
 
 
 async def process_item(
@@ -325,10 +459,13 @@ async def process_item(
     out_dir: Path,
     voice: str,
     skip_existing: bool = False,
+    gemini_client: genai.Client | None = None,
+    gemini_model: str = DEFAULT_GEMINI_MODEL,
+    test_clean: bool = False,
 ) -> ConversionResult:
-    """Fetch an article, extract full text, and synthesize MP3 audio."""
+    """Fetch an article, extract full text, strip ads via Gemini, and synthesize MP3 audio."""
     mp3_path = out_dir / item.filename
-    if skip_existing and mp3_path.exists() and mp3_path.stat().st_size > 1024:
+    if not test_clean and skip_existing and mp3_path.exists() and mp3_path.stat().st_size > 1024:
         return ConversionResult(
             item=item,
             success=True,
@@ -339,9 +476,26 @@ async def process_item(
     async with sem:
         try:
             html = await fetch_html(client, item.resolved_url)
-            speech_text = extract_article_text(html, item.title, item.link_name)
+            body_text = extract_article_text(html, item.title, item.link_name)
         except Exception as exc:
             return ConversionResult(item=item, success=False, error=str(exc))
+
+        removed_ads: list[str] = []
+        if gemini_client is not None:
+            body_text, removed_ads = await strip_ads_with_gemini(
+                body_text, item.title, item.link_name, gemini_client, gemini_model
+            )
+
+        speech_text = prepend_intro(body_text, item.title, item.link_name)
+
+        if test_clean:
+            return ConversionResult(
+                item=item,
+                success=True,
+                word_count=len(speech_text.split()),
+                size_bytes=0,
+                removed_ads=removed_ads,
+            )
 
         backoffs = (2, 5)
         last_err: Exception | None = None
@@ -356,6 +510,7 @@ async def process_item(
                     success=True,
                     word_count=len(speech_text.split()),
                     size_bytes=mp3_path.stat().st_size,
+                    removed_ads=removed_ads,
                 )
             except Exception as exc:
                 last_err = exc
@@ -497,15 +652,54 @@ async def run_async(args: argparse.Namespace) -> int:
         return 0
 
     out_dir = Path(args.output_dir) / target_date.isoformat()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if not args.test_clean:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    gemini_client: genai.Client | None = None
+    gemini_model = DEFAULT_GEMINI_MODEL
+    if not args.no_llm_clean:
+        api_key, gemini_model = load_gemini_config(args.gemini_model)
+        if api_key:
+            gemini_client = genai.Client(api_key=api_key)
+        else:
+            print(
+                "WARNING: GEMINI_API_KEY not found in env or ~/.zshrc; skipping Gemini ad cleaning.",
+                file=sys.stderr,
+            )
 
     sem = asyncio.Semaphore(3)
     async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
         tasks = [
-            process_item(sem, client, it, out_dir, args.voice, args.skip_existing)
+            process_item(
+                sem,
+                client,
+                it,
+                out_dir,
+                args.voice,
+                args.skip_existing,
+                gemini_client=gemini_client,
+                gemini_model=gemini_model,
+                test_clean=args.test_clean,
+            )
             for it in items
         ]
         results = list(await asyncio.gather(*tasks))
+
+    if args.test_clean:
+        print(f"Email: {subject} | Date: {date_hdr}")
+        print(f"Gemini Ad-Cleaning Test (model={gemini_model}):")
+        total_stripped = 0
+        for r in results:
+            if not r.success:
+                print(f"  - {r.item.filename}: FETCH FAILED ({r.error})")
+                continue
+            count = len(r.removed_ads)
+            total_stripped += count
+            print(f"  - {r.item.filename} ({r.word_count} kept words, {count} stripped):")
+            for entry in r.removed_ads:
+                print(f"      * {entry}")
+        print(f"\nTotal stripped paragraphs across {len(results)} items: {total_stripped}")
+        return 0
 
     playlist_paths = write_playlists(out_dir, results)
     combined_paths = write_combined_m4as(out_dir, results)
@@ -552,7 +746,8 @@ async def run_async(args: argparse.Namespace) -> int:
     for r in succeeded:
         size_kb = r.size_bytes / 1024.0
         size_str = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
-        print(f"  - {r.item.filename} ({r.word_count} words, {size_str}) | {r.item.title}")
+        ad_note = f", {len(r.removed_ads)} ad blocks stripped" if r.removed_ads else ""
+        print(f"  - {r.item.filename} ({r.word_count} words, {size_str}{ad_note}) | {r.item.title}")
 
     if failed:
         print(f"\nFailed/Skipped Links ({len(failed)}):")
@@ -605,6 +800,21 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=2,
         help="Number of most recent YYYY-MM-DD folders to keep (default: 2, current + last week)",
+    )
+    parser.add_argument(
+        "--no-llm-clean",
+        action="store_true",
+        help="Disable Gemini ad/promo paragraph stripping",
+    )
+    parser.add_argument(
+        "--gemini-model",
+        default=None,
+        help="Override GEMINI_MODEL from env or ~/.zshrc (default: gemini-4-hydrogen)",
+    )
+    parser.add_argument(
+        "--test-clean",
+        action="store_true",
+        help="Fetch, extract, and run Gemini ad-stripping without generating audio",
     )
     return parser.parse_args()
 
