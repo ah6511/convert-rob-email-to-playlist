@@ -23,8 +23,9 @@ listening-ready audio playlists:
 3. Fetches each linked article and extracts the full article text word-for-word.
 4. Strips non-article advertisements, sponsorships, newsletter subscribe CTAs,
    and promotional resource blocks via Gemini (`google-genai`, reading
-   `GEMINI_API_KEY` and `GEMINI_MODEL` from env or `~/.zshrc`, default
-   `gemini-4-hydrogen`) while keeping genuine article paragraphs verbatim.
+   `GEMINI_API_KEY` and `GEMINI_MODEL` from env or `~/.zprofile` / `~/.zshenv` /
+   `~/.zshrc`, default `gemini-4-hydrogen`) while keeping genuine article
+   paragraphs verbatim.
 5. Synthesizes each article as `<section-name>_<link-name>.mp3` using `edge-tts`
    (default voice: `en-US-EmmaMultilingualNeural`).
 6. Builds two section M3U playlists (`3-Things.m3u`, `ICYMI.m3u`) and two
@@ -44,8 +45,8 @@ listening-ready audio playlists:
   using its inline PEP 723 dependencies (`beautifulsoup4`, `edge-tts`,
   `google-genai`, `httpx`, `lxml`, `trafilatura`).
 - **Gemini API key (`GEMINI_API_KEY`)**: Read from environment variables or
-  `~/.zshrc` (along with optional `GEMINI_MODEL`, defaulting to
-  `gemini-4-hydrogen`) for paragraph-level ad/promo stripping.
+  `~/.zprofile` (or `~/.zshenv` / `~/.zshrc`, along with optional `GEMINI_MODEL`,
+  defaulting to `gemini-4-hydrogen`) for paragraph-level ad/promo stripping.
 - **macOS `afconvert`**: Built-in macOS audio tool used to package each
   section's concatenated MP3 tracks into Apple-native `.m4a`.
 

@@ -84,14 +84,18 @@ class ConversionResult:
 
 
 def load_gemini_config(model_override: str | None = None) -> tuple[str | None, str]:
-    """Load GEMINI_API_KEY and GEMINI_MODEL from env, falling back to ~/.zshrc."""
+    """Load GEMINI_API_KEY and GEMINI_MODEL from env, falling back to zsh startup files."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
     env_model = os.environ.get("GEMINI_MODEL", "").strip() or None
 
-    zshrc = Path.home() / ".zshrc"
-    if (api_key is None or env_model is None) and zshrc.exists():
+    for rc_name in (".zprofile", ".zshenv", ".zshrc"):
+        if api_key is not None and env_model is not None:
+            break
+        rc_path = Path.home() / rc_name
+        if not rc_path.exists():
+            continue
         try:
-            for line in zshrc.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in rc_path.read_text(encoding="utf-8", errors="replace").splitlines():
                 m = re.match(
                     r"^\s*(?:export\s+)?(GEMINI_API_KEY|GEMINI_MODEL)\s*=\s*([^#\n]+)",
                     line,
@@ -663,7 +667,7 @@ async def run_async(args: argparse.Namespace) -> int:
             gemini_client = genai.Client(api_key=api_key)
         else:
             print(
-                "WARNING: GEMINI_API_KEY not found in env or ~/.zshrc; skipping Gemini ad cleaning.",
+                "WARNING: GEMINI_API_KEY not found in env or ~/.zprofile; skipping Gemini ad cleaning.",
                 file=sys.stderr,
             )
 
@@ -809,7 +813,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gemini-model",
         default=None,
-        help="Override GEMINI_MODEL from env or ~/.zshrc (default: gemini-4-hydrogen)",
+        help="Override GEMINI_MODEL from env or ~/.zprofile (default: gemini-4-hydrogen)",
     )
     parser.add_argument(
         "--test-clean",
