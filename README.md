@@ -4,7 +4,7 @@ Fetches Rob Berger's Sunday Investor's Newsletter from Gmail, extracts the full 
 
 ## How It Works
 
-1. **Fetch from Gmail**: Queries the `gmail` CLI for an email from `rob@robberger.com` matching the target date (`America/Chicago`). Exits cleanly without creating files if no matching email is found.
+1. **Fetch from Gmail**: Queries the Antigravity `gmail` plugin CLI (`gmail_go`) for an email from `rob@robberger.com` matching the target date (`America/Chicago`). Exits cleanly without creating files if no matching email is found.
 2. **Parse Sections & Links**: Extracts ordered items from the **3 Things** and **ICYMI** sections of the HTML email and decodes base64-encoded destination URLs from Kit tracking links.
 3. **Extract Full Article Text**: Fetches each article via `httpx` (with a `curl` fallback), strips HTML `<figcaption>` tags, and extracts the article body word-for-word using `trafilatura` (`include_images=False`, with a BeautifulSoup fallback and interstitial/block-page detection).
 4. **Filter Non-Financial Articles & Strip Ads/Image Captions with Gemini**: Sends numbered paragraphs to Gemini (`google-genai`, defaulting to `gemini-4-hydrogen`) to:
@@ -19,10 +19,27 @@ Fetches Rob Berger's Sunday Investor's Newsletter from Gmail, extracts the full 
 
 ## Prerequisites
 
-- **macOS** (uses built-in `afconvert` for `.m4a` packaging and `curl` as a fetch fallback)
-- **[`uv`](https://docs.astral.sh/uv/)** (executes `convert_newsletter.py` with its inline PEP 723 dependencies: Python `>=3.11`, `beautifulsoup4`, `edge-tts`, `google-genai`, `httpx`, `lxml`, `trafilatura`)
-- **`gmail` CLI** installed on `PATH` and authenticated with Gmail read-only access
-- **`GEMINI_API_KEY`** (and optional `GEMINI_MODEL`, defaulting to `gemini-4-hydrogen`) for financial-relevance filtering and ad/image-caption stripping — read from environment variables first, falling back to `~/.zprofile`, `~/.zshenv`, and `~/.zshrc` (or pass `--no-llm-clean` to disable)
+### Required
+
+- **macOS**: Uses built-in macOS command-line tools:
+  - `afconvert` — required to package each section's concatenated MP3s into Apple-native AAC `.m4a` files
+  - `curl` — HTTP fetch fallback when `httpx` fails or returns HTTP `>= 400`
+  - `afinfo` — used for optional `.m4a` verification
+- **[`uv`](https://docs.astral.sh/uv/)**: Runs `convert_newsletter.py` using its inline PEP 723 metadata (`Python >= 3.11`, `beautifulsoup4`, `edge-tts`, `google-genai`, `httpx`, `lxml`, `trafilatura`) with no manual virtualenv setup.
+- **Antigravity `gmail` plugin CLI (`gmail_go`)**:
+  - Uses the Go CLI bundled with the Antigravity `gmail` plugin (`gmail` skill), calling `gmail readonly search <query> --max 5 --json` and `gmail readonly get <msg_id> --json`.
+  - Antigravity injects `gmail` onto the **agent's `PATH`** per session and handles Gmail read-only OAuth authentication automatically.
+  - Because this CLI is managed by Antigravity (not installed on a normal shell `PATH`), invoke the workflow inside an Antigravity session or scheduled automation. Running standalone outside Antigravity requires replacing `run_gmail`/`find_matching_email` with a standalone Gmail API or IMAP client.
+- **Internet access**: Required to fetch linked articles, synthesize speech via Microsoft Edge neural TTS (`edge-tts`), and call the Gemini API.
+- **Target newsletter in Gmail**: An email from `rob@robberger.com` (overridable via `--sender`) received on the target date (`America/Chicago`) containing `3 Things` and/or `ICYMI` sections.
+
+### Optional
+
+- **Gemini API key (`GEMINI_API_KEY`)** *(recommended)*: Enables financial-relevance filtering and ad/promo/image-caption stripping via `google-genai`.
+  - Optional `GEMINI_MODEL` overrides the default model (`gemini-4-hydrogen`), or pass `--gemini-model`.
+  - Read from environment variables first, then `~/.zprofile`, `~/.zshenv`, and `~/.zshrc` in that order.
+  - If unset (or if `--no-llm-clean` is passed), Gemini filtering and cleaning are skipped and all extracted articles are synthesized as-is.
+- **iCloud Drive**: Syncs `YYYY-MM-DD/` to `~/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists` by default for iPhone Files playback. Automatically skipped with a warning if the iCloud Drive root is missing, or disabled with `--icloud-dir ""`.
 
 ## Usage
 
