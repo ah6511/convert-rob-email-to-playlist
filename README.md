@@ -1,13 +1,15 @@
 # Convert Rob Berger Newsletter to Audio Playlist
 
-Fetches Rob Berger's Sunday Investor's Newsletter from Gmail, extracts the full text of each article linked under **3 Things** and **ICYMI**, strips advertisements and promotional boilerplate with Gemini, synthesizes them into spoken MP3/M4A audio files and M3U playlists, syncs them to iCloud Drive for iPhone playback, and prunes playlists older than two weeks.
+Fetches Rob Berger's Sunday Investor's Newsletter from Gmail, extracts the full text of each article linked under **3 Things** and **ICYMI**, skips non-financial articles and strips advertisements, promotional boilerplate, and image annotations/captions with Gemini, synthesizes them into spoken MP3/M4A audio files and M3U playlists, syncs them to iCloud Drive for iPhone playback, and prunes playlists older than two weeks.
 
 ## How It Works
 
 1. **Fetch from Gmail**: Queries the `gmail` CLI for an email from `rob@robberger.com` matching the target date (`America/Chicago`). Exits cleanly without creating files if no matching email is found.
 2. **Parse Sections & Links**: Extracts ordered items from the **3 Things** and **ICYMI** sections of the HTML email and decodes base64-encoded destination URLs from Kit tracking links.
-3. **Extract Full Article Text**: Fetches each article via `httpx` (with a `curl` fallback) and extracts the article body word-for-word using `trafilatura` (with a BeautifulSoup fallback and interstitial/block-page detection).
-4. **Strip Ads & Promos with Gemini**: Sends numbered paragraphs to Gemini (`google-genai`, defaulting to `gemini-4-hydrogen`) and drops only non-article paragraph indices (newsletter subscribe CTAs, sponsorships/affiliate disclosures, promotional resource/related-reading lists, and UI chrome) while preserving genuine article text verbatim. Includes a safety guardrail (`>= 50%` word drop or `< 100` chars) and falls back cleanly to the uncleaned text if the API is unavailable.
+3. **Extract Full Article Text**: Fetches each article via `httpx` (with a `curl` fallback), strips HTML `<figcaption>` tags, and extracts the article body word-for-word using `trafilatura` (`include_images=False`, with a BeautifulSoup fallback and interstitial/block-page detection).
+4. **Filter Non-Financial Articles & Strip Ads/Image Captions with Gemini**: Sends numbered paragraphs to Gemini (`google-genai`, defaulting to `gemini-4-hydrogen`) to:
+   - **Check financial relevance**: Skips articles unrelated to personal finance, investing, taxes, retirement, healthcare costs, housing, or economics/markets.
+   - **Clean remaining financial articles**: Drops only non-article paragraph indices (newsletter subscribe CTAs, sponsorships/affiliate disclosures, promotional resource/related-reading lists, UI chrome, and image annotations/captions/photo credits/chart labels) while preserving genuine article text verbatim. Includes a safety guardrail (`>= 50%` word drop or `< 100` chars) and falls back cleanly if the API is unavailable.
 5. **Text-to-Speech**: Synthesizes each article to `<section-name>_<link-name>.mp3` using `edge-tts` (default voice: `en-US-EmmaMultilingualNeural`) with up to 3 concurrent workers and retry backoff.
 6. **Build Playlists & Combined M4As**:
    - Writes `3-Things.m3u` and `ICYMI.m3u` preserving newsletter order.
@@ -20,7 +22,7 @@ Fetches Rob Berger's Sunday Investor's Newsletter from Gmail, extracts the full 
 - **macOS** (uses built-in `afconvert` for `.m4a` packaging and `curl` as a fetch fallback)
 - **[`uv`](https://docs.astral.sh/uv/)** (executes `convert_newsletter.py` with its inline PEP 723 dependencies: Python `>=3.11`, `beautifulsoup4`, `edge-tts`, `google-genai`, `httpx`, `lxml`, `trafilatura`)
 - **`gmail` CLI** installed on `PATH` and authenticated with Gmail read-only access
-- **`GEMINI_API_KEY`** (and optional `GEMINI_MODEL`, defaulting to `gemini-4-hydrogen`) for ad/promo stripping — read from environment variables first, falling back to `~/.zprofile`, `~/.zshenv`, and `~/.zshrc` (or pass `--no-llm-clean` to disable)
+- **`GEMINI_API_KEY`** (and optional `GEMINI_MODEL`, defaulting to `gemini-4-hydrogen`) for financial-relevance filtering and ad/image-caption stripping — read from environment variables first, falling back to `~/.zprofile`, `~/.zshenv`, and `~/.zshrc` (or pass `--no-llm-clean` to disable)
 
 ## Usage
 
@@ -54,9 +56,9 @@ uv run convert_newsletter.py --voice en-US-AndrewMultilingualNeural --icloud-dir
 | `--voice` | `en-US-EmmaMultilingualNeural` | `edge-tts` neural voice name |
 | `--sender` | `rob@robberger.com` | Expected newsletter sender email address |
 | `--keep-weeks` | `2` | Number of most recent `YYYY-MM-DD` folders to retain (`<= 0` disables pruning) |
-| `--no-llm-clean` | `false` | Disable Gemini ad/promo paragraph stripping |
-| `--gemini-model` | `GEMINI_MODEL` or `gemini-4-hydrogen` | Override the Gemini model used for ad stripping |
-| `--test-clean` | `false` | Fetch, extract, and test Gemini ad-stripping without generating audio |
+| `--no-llm-clean` | `false` | Disable Gemini financial filtering and ad/caption stripping |
+| `--gemini-model` | `GEMINI_MODEL` or `gemini-4-hydrogen` | Override the Gemini model used for filtering/cleaning |
+| `--test-clean` | `false` | Fetch, extract, and test Gemini filtering/cleaning without generating audio |
 | `--dry-run` | `false` | Parse email and print items, URLs, and filenames without fetching or TTS |
 | `--skip-existing` | `false` | Skip fetching and TTS when the target `.mp3` already exists (`> 1024` bytes) |
 
@@ -97,6 +99,6 @@ ls -lh "$HOME/Library/Mobile Documents/com~apple~CloudDocs/Rob-Berger-Playlists/
 
 ## Project Structure
 
-- `convert_newsletter.py` — Standalone PEP 723 script implementing Gmail fetch, article extraction, Gemini ad/promo stripping, TTS synthesis, playlist/M4A generation, iCloud sync, and weekly pruning.
+- `convert_newsletter.py` — Standalone PEP 723 script implementing Gmail fetch, article extraction, Gemini financial filtering and ad/caption stripping, TTS synthesis, playlist/M4A generation, iCloud sync, and weekly pruning.
 - `.agents/skills/rob-berger-newsletter-playlist/SKILL.md` — Agent skill instructions for running and maintaining this workflow.
 - `.gitignore` — Ignores generated dated output folders, audio/playlist artifacts, and local Python/macOS metadata.
