@@ -80,6 +80,7 @@ class ConversionResult:
     word_count: int = 0
     size_bytes: int = 0
     error: str = ""
+    skipped_reason: str = ""
     removed_ads: list[str] = field(default_factory=list)
 
 
@@ -315,10 +316,16 @@ async def fetch_html(client: httpx.AsyncClient, url: str) -> str:
 
 
 def extract_article_text(html: str, title: str, link_name: str) -> str:
-    """Extract main article body text word-for-word using trafilatura with BS4 fallback."""
+    """Extract main article body text word-for-word, stripping image captions."""
+    soup_pre = BeautifulSoup(html, "lxml")
+    for cap in soup_pre.find_all("figcaption"):
+        cap.decompose()
+    cleaned_html = str(soup_pre)
+
     extracted = trafilatura.extract(
-        html,
+        cleaned_html,
         include_comments=False,
+        include_images=False,
         include_tables=True,
         no_fallback=False,
         favor_recall=True,
@@ -326,8 +333,10 @@ def extract_article_text(html: str, title: str, link_name: str) -> str:
     text = (extracted or "").strip()
 
     if len(text) < 150:
-        soup = BeautifulSoup(html, "lxml")
-        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript"]):
+        soup = BeautifulSoup(cleaned_html, "lxml")
+        for tag in soup(
+            ["script", "style", "nav", "header", "footer", "aside", "noscript", "figcaption"]
+        ):
             tag.decompose()
         container = soup.find("article") or soup.find("main") or soup.body or soup
         blocks = []
@@ -358,29 +367,35 @@ def prepend_intro(text: str, title: str, link_name: str) -> str:
     return text
 
 
-async def strip_ads_with_gemini(
+async def clean_and_classify_with_gemini(
     text: str,
     title: str,
     link_name: str,
     client: genai.Client,
     model: str,
-) -> tuple[str, list[str]]:
-    """Use Gemini to identify and drop non-article ad/promo/CTA paragraphs verbatim."""
+) -> tuple[bool, str, str, list[str]]:
+    """Classify financial relevance and drop ad/promo/image-annotation paragraphs verbatim."""
     paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
-    if len(paras) <= 2:
-        return text, []
+    if not paras:
+        return True, "", text, []
 
     numbered = "\n".join(f"[{i}] {p}" for i, p in enumerate(paras))
     prompt = (
-        "You are cleaning extracted web article text before text-to-speech playback.\n"
+        "You are filtering and cleaning extracted web articles before text-to-speech playback.\n"
         f"Article: {title} ({link_name})\n\n"
-        "Identify ONLY paragraph indices that are clearly non-article advertisements, promotions, or website UI chrome:\n"
+        "Task A — Financial relevance (`is_financial`):\n"
+        "- Set `is_financial: true` if the article is substantially about personal finance, investing, retirement planning, taxes, Social Security, Medicare/healthcare costs, insurance, housing/rent-vs-buy, estate planning, financial independence, budgeting, caregiving/family financial planning, banking/financial-account security, or economics/markets.\n"
+        "- Set `is_financial: false` if it is about general science, math, pop culture, history, fiction/literature lists unrelated to finance, philosophy, or general life essays with no substantial personal finance, investing, or money focus.\n"
+        "- When genuinely borderline and related to money or personal financial decisions, lean `true`; when clearly unrelated to finance, return `false`.\n\n"
+        "Task B — Non-article paragraphs to drop (`drop_indices`):\n"
+        "Only if `is_financial` is true (otherwise return `[]`), identify ONLY paragraph indices that are clearly non-article ads, promos, UI chrome, or image annotations:\n"
         "1. Newsletter signup / subscribe CTAs (e.g., 'Subscribe to...', 'Enter your email', Substack subscribe prompts)\n"
         "2. Sponsorships, ads, or partner discount codes (e.g., 'Sponsored by...', affiliate disclosures)\n"
         "3. Promotional 'Resources', 'Tools I use', 'Related posts / Further reading / More from...', or author book/course pitches\n"
-        "4. Website UI chrome or boilerplate (e.g., 'Share this post', 'Leave a comment', 'Like / Restack', 'Listen to this post', copyright/footer notices)\n\n"
+        "4. Website UI chrome or boilerplate (e.g., 'Share this post', 'Leave a comment', 'Like / Restack', 'Listen to this post', copyright/footer notices)\n"
+        "5. Image annotations, captions, photo credits, figure/chart captions, and alt-text (e.g., 'Figure 1: ...', 'Chart: ...', 'Source: ...', 'Photo by ...', 'Credit: ...', 'Getty Images', 'Shutterstock', 'Unsplash', 'Click to enlarge', standalone image descriptions/labels)\n\n"
         "CRITICAL: NEVER drop genuine article body paragraphs, examples, quotes, data, or conclusions. When in doubt, KEEP the paragraph.\n\n"
-        'Return strict JSON only: {"drop_indices": [int, ...], "reasons": {"<idx>": "<short reason>"}}\n\n'
+        'Return strict JSON only: {"is_financial": true, "topic_reason": "<short 5-12 word explanation>", "drop_indices": [int, ...], "reasons": {"<idx>": "<short reason>"}}\n\n'
         f"Paragraphs:\n{numbered}"
     )
 
@@ -405,14 +420,21 @@ async def strip_ads_with_gemini(
                 await asyncio.sleep(1.5)
     else:
         print(
-            f"WARNING: Gemini ad-cleaning failed for '{link_name}': {last_err}",
+            f"WARNING: Gemini filter failed for '{link_name}': {last_err}",
             file=sys.stderr,
         )
-        return text, []
+        return True, "fallback: API error", text, []
 
     try:
         payload = json.loads(raw_json)
-        raw_indices = payload.get("drop_indices", [])
+        is_financial = bool(payload.get("is_financial", True))
+        topic_reason = str(payload.get("topic_reason", "")).strip() or (
+            "financial-related" if is_financial else "non-financial topic"
+        )
+        if not is_financial:
+            return False, topic_reason, text, []
+
+        raw_indices = payload.get("drop_indices", []) or []
         reasons = payload.get("reasons", {}) or {}
         drop_set = {
             int(i)
@@ -425,10 +447,10 @@ async def strip_ads_with_gemini(
             f"WARNING: Invalid Gemini JSON for '{link_name}': {exc}",
             file=sys.stderr,
         )
-        return text, []
+        return True, "fallback: invalid JSON", text, []
 
     if not drop_set:
-        return text, []
+        return True, topic_reason, text, []
 
     kept = [p for i, p in enumerate(paras) if i not in drop_set]
     cleaned_text = "\n\n".join(kept).strip()
@@ -439,21 +461,21 @@ async def strip_ads_with_gemini(
         len(text) >= 200 and len(cleaned_text) < 100
     ):
         print(
-            f"WARNING: Gemini ad-cleaning guardrail triggered for '{link_name}' "
+            f"WARNING: Gemini cleaning guardrail triggered for '{link_name}' "
             f"(would drop {orig_words - kept_words}/{orig_words} words); keeping original.",
             file=sys.stderr,
         )
-        return text, []
+        return True, topic_reason, text, []
 
     removed_log = []
     for i in sorted(drop_set):
-        reason = str(reasons.get(str(i), "promo/boilerplate"))
+        reason = str(reasons.get(str(i), "promo/caption"))
         preview = paras[i][:80].replace("\n", " ")
         if len(paras[i]) > 80:
             preview += "..."
         removed_log.append(f"[{i}] ({reason}): {preview}")
 
-    return cleaned_text, removed_log
+    return True, topic_reason, cleaned_text, removed_log
 
 
 async def process_item(
@@ -467,7 +489,7 @@ async def process_item(
     gemini_model: str = DEFAULT_GEMINI_MODEL,
     test_clean: bool = False,
 ) -> ConversionResult:
-    """Fetch an article, extract full text, strip ads via Gemini, and synthesize MP3 audio."""
+    """Fetch an article, check financial relevance, strip ads/captions via Gemini, and synthesize MP3."""
     mp3_path = out_dir / item.filename
     if not test_clean and skip_existing and mp3_path.exists() and mp3_path.stat().st_size > 1024:
         return ConversionResult(
@@ -486,9 +508,17 @@ async def process_item(
 
         removed_ads: list[str] = []
         if gemini_client is not None:
-            body_text, removed_ads = await strip_ads_with_gemini(
-                body_text, item.title, item.link_name, gemini_client, gemini_model
+            is_financial, topic_reason, body_text, removed_ads = (
+                await clean_and_classify_with_gemini(
+                    body_text, item.title, item.link_name, gemini_client, gemini_model
+                )
             )
+            if not is_financial:
+                return ConversionResult(
+                    item=item,
+                    success=False,
+                    skipped_reason=topic_reason,
+                )
 
         speech_text = prepend_intro(body_text, item.title, item.link_name)
 
@@ -691,18 +721,32 @@ async def run_async(args: argparse.Namespace) -> int:
 
     if args.test_clean:
         print(f"Email: {subject} | Date: {date_hdr}")
-        print(f"Gemini Ad-Cleaning Test (model={gemini_model}):")
+        print(f"Gemini Filter & Cleaning Test (model={gemini_model}):")
         total_stripped = 0
+        kept_articles = 0
+        skipped_articles = 0
         for r in results:
+            if not r.success and r.skipped_reason:
+                skipped_articles += 1
+                print(
+                    f"  - {r.item.filename} [SKIPPED: non-financial — {r.skipped_reason}] | {r.item.title}"
+                )
+                continue
             if not r.success:
                 print(f"  - {r.item.filename}: FETCH FAILED ({r.error})")
                 continue
+            kept_articles += 1
             count = len(r.removed_ads)
             total_stripped += count
-            print(f"  - {r.item.filename} ({r.word_count} kept words, {count} stripped):")
+            print(
+                f"  - {r.item.filename} [FINANCIAL] ({r.word_count} kept words, {count} stripped):"
+            )
             for entry in r.removed_ads:
                 print(f"      * {entry}")
-        print(f"\nTotal stripped paragraphs across {len(results)} items: {total_stripped}")
+        print(
+            f"\nSummary: {kept_articles} financial kept, {skipped_articles} non-financial skipped, "
+            f"{total_stripped} ad/caption paragraphs stripped."
+        )
         return 0
 
     playlist_paths = write_playlists(out_dir, results)
@@ -719,7 +763,8 @@ async def run_async(args: argparse.Namespace) -> int:
             icloud_warning = f"WARNING: iCloud Drive root not found at {icloud_base.parent}; skipped iCloud sync."
 
     succeeded = [r for r in results if r.success]
-    failed = [r for r in results if not r.success]
+    skipped_non_financial = [r for r in results if not r.success and r.skipped_reason]
+    failed = [r for r in results if not r.success and not r.skipped_reason]
 
     removed_folders: list[Path] = []
     if succeeded:
@@ -750,11 +795,16 @@ async def run_async(args: argparse.Namespace) -> int:
     for r in succeeded:
         size_kb = r.size_bytes / 1024.0
         size_str = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
-        ad_note = f", {len(r.removed_ads)} ad blocks stripped" if r.removed_ads else ""
+        ad_note = f", {len(r.removed_ads)} ad/caption blocks stripped" if r.removed_ads else ""
         print(f"  - {r.item.filename} ({r.word_count} words, {size_str}{ad_note}) | {r.item.title}")
 
+    if skipped_non_financial:
+        print(f"\nSkipped Non-Financial Articles ({len(skipped_non_financial)}):")
+        for r in skipped_non_financial:
+            print(f"  - {r.item.filename} ({r.skipped_reason}) | {r.item.title}")
+
     if failed:
-        print(f"\nFailed/Skipped Links ({len(failed)}):")
+        print(f"\nFailed Links ({len(failed)}):")
         for r in failed:
             print(f"  - {r.item.filename} ({r.item.resolved_url}): {r.error}")
 
