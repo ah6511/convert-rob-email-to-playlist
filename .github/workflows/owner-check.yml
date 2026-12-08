@@ -1,0 +1,11 @@
+name: Owner Approval
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  owner-approval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR author is repo owner
+        if: github.actor != 'ah6511'
+        run: exit 1
